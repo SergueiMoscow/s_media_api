@@ -1,7 +1,7 @@
 from django.contrib.auth.models import Group
 from rest_framework import serializers
 
-from .models import Server, User
+from .models import Album, AlbumItem, Server, ShareLink, User
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -38,3 +38,25 @@ class ServerSerializer(serializers.ModelSerializer):
             'analyzer_api_key': {'write_only': True},
             'service_api_key': {'write_only': True},
         }
+
+
+class AlbumSerializer(serializers.ModelSerializer):
+    server_id = serializers.PrimaryKeyRelatedField(source='server', read_only=True)
+    items_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Album
+        fields = ('id', 'server_id', 'name', 'created_at', 'updated_at', 'items_count')
+
+
+class AlbumItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AlbumItem
+        fields = ('id', 'catalog_file_id', 'type', 'sort_order', 'added_at')
+
+
+class ShareLinkSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ShareLink
+        fields = ('token', 'expires_at', 'revoked_at', 'created_at')
+        read_only_fields = ('token', 'revoked_at', 'created_at')

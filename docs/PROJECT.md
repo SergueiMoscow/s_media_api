@@ -32,10 +32,13 @@ pytest.
 ```
 django_app/            # settings.py, settings_tests.py, urls.py, asgi.py, wsgi.py
 s_media_proxy/         # models.py, serializers.py, repository.py, services.py,
-                       # proxy_view_mixin.py, servers_views.py, image_generator.py
+                       # proxy_view_mixin.py, servers_views.py, image_generator.py,
+                       # signing.py (подпись медиа-ссылок)
 s_media_proxy/views/   # вьюхи-прокси по доменам
+  album_views.py       # альбомы, элементы альбома, шаринг, публичный доступ /s/
   catalog_views.py     # содержимое каталога
   file_views.py        # BaseAPIView, CatalogFileViewSet, MainPageViewSet, preview/file
+  media_views.py       # подписанные медиа-ссылки /media/…
   storage_views.py     # storages, содержимое, collage
   tag_views.py         # теги сервера
   upload_view.py       # загрузка файла на узел (APIView, JWT, поток)
@@ -75,6 +78,43 @@ docs/                  # PROJECT.md, INTEGRATION.md
 | `analyzer_api_key` | ключ для заголовка `X-API-Key` при обращении к анализатору |
 | `service_api_key` | ключ для заголовка `X-API-Key` при обращении к сервису (`s_media_service`) |
 | `created_at` | дата создания |
+
+### Album
+
+| Поле | Назначение |
+| --- | --- |
+| `id` | uuid, первичный ключ |
+| `owner` | владелец альбома (FK на `User`) |
+| `server` | узел (FK на `Server`), один узел на альбом |
+| `name` | название альбома (≤ 255 символов) |
+| `created_at` | дата создания (auto_now_add) |
+| `updated_at` | дата изменения (auto_now) |
+
+### AlbumItem
+
+| Поле | Назначение |
+| --- | --- |
+| `id` | uuid, первичный ключ |
+| `album` | альбом (FK на `Album`, on_delete=CASCADE) |
+| `catalog_file_id` | uuid `files.id` в s_media_service (не FK — другая БД) |
+| `type` | снапшот расширения (`jpg`, `mp4`, …), nullable |
+| `sort_order` | порядок сортировки (int, default 0) |
+| `added_at` | дата добавления (auto_now_add) |
+
+Ограничение: `UniqueConstraint(album, catalog_file_id)` — файл не может быть дважды
+в одном альбоме.
+
+### ShareLink
+
+| Поле | Назначение |
+| --- | --- |
+| `id` | int, первичный ключ |
+| `token` | opaque-токен (`secrets.token_urlsafe(32)`), unique/index |
+| `album` | альбом (FK на `Album`, on_delete=CASCADE) |
+| `created_by` | создатель ссылки (FK на `User`) |
+| `expires_at` | срок действия, nullable (null = без срока) |
+| `revoked_at` | дата отзыва, nullable (null = активна) |
+| `created_at` | дата создания (auto_now_add) |
 
 ---
 
@@ -140,6 +180,22 @@ docs/                  # PROJECT.md, INTEGRATION.md
 | `POST /api/token/verify/` | проверить токен |
 | `/users/`, `/groups/` | стандартные DRF-вьюсеты (users/groups), только `IsAdminUser` |
 | `/servers/` | CRUD узлов (`ServerViewSet`) |
+| `POST /albums` | создать альбом (`{server_id, name}`) |
+| `GET /albums` | список альбомов владельца (опц. фильтр `?server_id=`) |
+| `GET /albums/{album_id}` | альбом владельца (404, если чужой/нет) |
+| `PATCH /albums/{album_id}` | переименовать альбом (`{name}`) |
+| `DELETE /albums/{album_id}` | удалить альбом (каскадно удаляет элементы) |
+| `POST /albums/{album_id}/items` | добавить элемент (`{catalog_file_id, type?}`) |
+| `POST /albums/{album_id}/items/batch` | пакетное добавление (`{items: [...]}`) |
+| `GET /albums/{album_id}/items` | список элементов (sort_order asc, затем added_at asc) |
+| `PATCH /albums/{album_id}/items/{item_id}` | изменить `sort_order` элемента |
+| `DELETE /albums/{album_id}/items/{item_id}` | удалить элемент |
+| `POST /albums/{album_id}/share` | создать share-ссылку (`{expires_at?}`, ISO nullable) |
+| `GET /albums/{album_id}/share` | список share-ссылок альбома (активные и отозванные) |
+| `DELETE /albums/{album_id}/share/{token}` | отозвать share-ссылку (`revoked_at = now`) |
+| `GET /s/{token}` | публичная страница альбома (без JWT; 404 если токен неизвестен/отозван/истёк) |
+| `GET /media/preview/{server_id}/{catalog_file_id}` | подписанное превью (без JWT, стриминг) |
+| `GET /media/file/{server_id}/{catalog_file_id}` | подписанный файл (без JWT, стриминг + `Range`) |
 | `GET/POST /storages/` | список/создание хранилищ (проксирует на все сервисы или на один по `server_id`) |
 | `PATCH /storages/<storage_id>/` | обновление хранилища (`StorageDetailViewSet`) |
 | `PATCH/DELETE /storages/<server_id>/<storage_id>/` | правка/удаление хранилища (`StorageViewSet`) |
@@ -173,6 +229,8 @@ docs/                  # PROJECT.md, INTEGRATION.md
 | Переменная | Назначение |
 | --- | --- |
 | `SECRET_KEY` | секретный ключ Django |
+| `SIGNING_SECRET` | секрет подписи подписанных медиа-ссылок (share-by-link) |
+| `MEDIA_LINK_TTL` | срок жизни подписанных медиа-ссылок, сек (по умолчанию `3600`) |
 | `DEBUG` | режим отладки (`true`/`false`) |
 | `ALLOWED_HOSTS` | список хостов через запятую |
 | `DATABASE_ENGINE` | `sqlite` или `postgresql` |

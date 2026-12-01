@@ -29,6 +29,11 @@ env.read_env(str(BASE_DIR / '.env'))
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = env('SECRET_KEY')
 
+# Секрет подписи подписанных медиа-ссылок (альбомы, share-by-link).
+SIGNING_SECRET = env('SIGNING_SECRET')
+# Срок жизни подписанных медиа-ссылок, сек.
+MEDIA_LINK_TTL = env.int('MEDIA_LINK_TTL', 3600)
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DEBUG', False)
 

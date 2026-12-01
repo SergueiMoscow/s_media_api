@@ -8,6 +8,16 @@ from rest_framework_simplejwt.views import (
 
 from s_media_proxy.image_generator import generate_folders_image
 from s_media_proxy.servers_views import ServerViewSet
+from s_media_proxy.views.album_views import (
+    AlbumDetailView,
+    AlbumItemDetailView,
+    AlbumItemsBatchView,
+    AlbumItemsView,
+    AlbumListCreateView,
+    PublicAlbumView,
+    ShareLinkRevokeView,
+    ShareLinkView,
+)
 from s_media_proxy.views.analyzer_views import AnalyzerProxyView
 from s_media_proxy.views.catalog_views import CatalogContentViewSet
 from s_media_proxy.views.file_views import (
@@ -16,6 +26,7 @@ from s_media_proxy.views.file_views import (
     FileViewSet,
     MainPageViewSet,
 )
+from s_media_proxy.views.media_views import MediaFileView, MediaPreviewView
 from s_media_proxy.views.membership_views import (
     ClusterPromoteView,
     ClusterUnpromoteView,
@@ -45,6 +56,51 @@ urlpatterns = [
     path('api/token/verify/', TokenVerifyView.as_view(), name='token_verify'),
     # Servers
     path('', include(router.urls)),
+    # Albums
+    path('albums/', AlbumListCreateView.as_view(), name='album-list'),
+    path(
+        'albums/<uuid:album_id>/',
+        AlbumDetailView.as_view(),
+        name='album-detail',
+    ),
+    path(
+        'albums/<uuid:album_id>/items/',
+        AlbumItemsView.as_view(),
+        name='album-item-list',
+    ),
+    path(
+        'albums/<uuid:album_id>/items/batch/',
+        AlbumItemsBatchView.as_view(),
+        name='album-item-batch',
+    ),
+    path(
+        'albums/<uuid:album_id>/items/<uuid:item_id>/',
+        AlbumItemDetailView.as_view(),
+        name='album-item-detail',
+    ),
+    path(
+        'albums/<uuid:album_id>/share/',
+        ShareLinkView.as_view(),
+        name='album-share',
+    ),
+    path(
+        'albums/<uuid:album_id>/share/<str:token>/',
+        ShareLinkRevokeView.as_view(),
+        name='album-share-revoke',
+    ),
+    # Публичный доступ к альбому по ссылке (без JWT).
+    path('s/<str:token>', PublicAlbumView.as_view(), name='public-album'),
+    # Подписанные медиа-ссылки (без JWT).
+    path(
+        'media/preview/<int:server_id>/<uuid:catalog_file_id>',
+        MediaPreviewView.as_view(),
+        name='media-preview',
+    ),
+    path(
+        'media/file/<int:server_id>/<uuid:catalog_file_id>',
+        MediaFileView.as_view(),
+        name='media-file',
+    ),
     # Storages
     path('storages/', StorageListViewSet.as_view(), name='list-create-storage'),
     path(

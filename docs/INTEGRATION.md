@@ -138,7 +138,11 @@
 
 - `/api/token/`, `/api/token/refresh/`, `/api/token/verify/`;
 - `/main/`, `/preview/…`, `/file/…`, `/folders_image` — фронт грузит их через
-  `<img>`/`<video>` без JWT.
+  `<img>`/`<video>` без JWT;
+- `/s/{token}` — публичная страница альбома по share-ссылке (без JWT, доступ
+  только по токену);
+- `/media/…` — подписанные медиа-ссылки (`/media/preview/…`, `/media/file/…`,
+  без JWT, доступ по `exp`+`sig`).
 
 `/users/` и `/groups/` доступны только администраторам (`IsAdminUser`).
 
