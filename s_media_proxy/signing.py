@@ -23,9 +23,10 @@ def verify(
     return hmac.compare_digest(expected, sig)
 
 
-def build_media_url(request, action: str, server_id: int, catalog_file_id: str) -> str:
-    """Абсолютный подписанный URL медиа: `/media/{action}/{server_id}/{catalog_file_id}`."""
+def build_media_url(action: str, server_id: int, catalog_file_id: str) -> str:
+    """Абсолютный подписанный URL медиа: `{PUBLIC_BASE_URL}/media/{action}/…`."""
     exp = int(time.time()) + settings.MEDIA_LINK_TTL
     sig = sign(action, server_id, catalog_file_id, exp)
+    base = settings.PUBLIC_BASE_URL.rstrip('/')
     path = f'/media/{action}/{server_id}/{catalog_file_id}'
-    return f'{request.build_absolute_uri(path)}?exp={exp}&sig={sig}'
+    return f'{base}{path}?exp={exp}&sig={sig}'

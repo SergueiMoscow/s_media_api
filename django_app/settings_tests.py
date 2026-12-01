@@ -5,6 +5,8 @@ from .settings import *  # noqa: F403, F401
 
 # Фиксированный секрет подписи для детерминированных тестов подписанных ссылок.
 SIGNING_SECRET = 'test-signing-secret'
+# Фиксированный публичный base URL для тестов media-ссылок.
+PUBLIC_BASE_URL = 'https://api.example.com:8000'
 
 # SQLite. Проблемы с многопоточностью, поэтому пока выключил
 DATABASES = {

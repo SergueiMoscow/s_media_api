@@ -231,6 +231,7 @@ docs/                  # PROJECT.md, INTEGRATION.md
 | `SECRET_KEY` | секретный ключ Django |
 | `SIGNING_SECRET` | секрет подписи подписанных медиа-ссылок (share-by-link) |
 | `MEDIA_LINK_TTL` | срок жизни подписанных медиа-ссылок, сек (по умолчанию `3600`) |
+| `PUBLIC_BASE_URL` | публичный базовый URL API (с портом), от которого строятся media-ссылки |
 | `DEBUG` | режим отладки (`true`/`false`) |
 | `ALLOWED_HOSTS` | список хостов через запятую |
 | `DATABASE_ENGINE` | `sqlite` или `postgresql` |

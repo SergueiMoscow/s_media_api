@@ -210,10 +210,10 @@ class PublicAlbumView(APIView):
                     'catalog_file_id': str(item.catalog_file_id),
                     'type': item.type,
                     'preview_url': build_media_url(
-                        request, 'preview', server_id, str(item.catalog_file_id)
+                        'preview', server_id, str(item.catalog_file_id)
                     ),
                     'file_url': build_media_url(
-                        request, 'file', server_id, str(item.catalog_file_id)
+                        'file', server_id, str(item.catalog_file_id)
                     ),
                 }
                 for item in items

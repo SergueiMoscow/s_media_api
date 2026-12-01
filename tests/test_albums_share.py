@@ -5,6 +5,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import status
 
@@ -135,14 +136,22 @@ def test_public_album_valid(client, album):
     assert item_data['type'] == 'jpg'
 
     server_id = album.server_id
+    base = settings.PUBLIC_BASE_URL.rstrip('/')
+
+    assert item_data['preview_url'].startswith(f'{base}/media/preview/')
     preview = urlparse(item_data['preview_url'])
+    assert preview.hostname == urlparse(settings.PUBLIC_BASE_URL).hostname
+    assert preview.port == urlparse(settings.PUBLIC_BASE_URL).port
     assert preview.path == f'/media/preview/{server_id}/{item.catalog_file_id}'
     q = parse_qs(preview.query)
     assert verify(
         'preview', server_id, str(item.catalog_file_id), int(q['exp'][0]), q['sig'][0]
     )
 
+    assert item_data['file_url'].startswith(f'{base}/media/file/')
     file_url = urlparse(item_data['file_url'])
+    assert file_url.hostname == urlparse(settings.PUBLIC_BASE_URL).hostname
+    assert file_url.port == urlparse(settings.PUBLIC_BASE_URL).port
     assert file_url.path == f'/media/file/{server_id}/{item.catalog_file_id}'
     q = parse_qs(file_url.query)
     assert verify(

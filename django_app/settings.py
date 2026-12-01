@@ -33,6 +33,8 @@ SECRET_KEY = env('SECRET_KEY')
 SIGNING_SECRET = env('SIGNING_SECRET')
 # Срок жизни подписанных медиа-ссылок, сек.
 MEDIA_LINK_TTL = env.int('MEDIA_LINK_TTL', 3600)
+# Публичный базовый URL API (с портом), от которого строятся media-ссылки.
+PUBLIC_BASE_URL = env('PUBLIC_BASE_URL')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DEBUG', False)
