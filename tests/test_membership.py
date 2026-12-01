@@ -60,6 +60,8 @@ def test_cluster_promote(authorized_client, auth_user, server_with_analyzer):
         calls.append((method, url, kwargs))
         if method == 'GET' and '/promotable-files' in url:
             return _fake_response(promotable)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             idx = sum(1 for c in calls if c[1].endswith('/storage/fileinfo')) - 1
             return _fake_response(
@@ -80,14 +82,14 @@ def test_cluster_promote(authorized_client, auth_user, server_with_analyzer):
     assert response.json() == {'status': 'ok', 'promoted': 2}
 
     methods = [c[0] for c in calls]
-    assert methods == ['GET', 'POST', 'POST', 'PUT']
+    assert methods == ['GET', 'GET', 'POST', 'GET', 'POST', 'PUT']
 
     # GET promotable-files с X-API-Key
     assert calls[0][1] == 'http://analyzer.test:8000/clusters/5/promotable-files'
     assert calls[0][2]['headers']['X-API-Key'] == 'secret-key'
 
     # POST fileinfo с add_tags-именем, status='active' и ip
-    first_fileinfo = calls[1][2]
+    first_fileinfo = calls[2][2]
     assert first_fileinfo['json']['storage_id'] == promotable[0]['storage_id']
     assert first_fileinfo['json']['folder_path'] == '2024/06'
     assert first_fileinfo['json']['filename'] == 'IMG_0001.jpg'
@@ -181,6 +183,8 @@ def test_face_promote(authorized_client, server_with_analyzer):
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
                 {'status_code': 200, 'result': {'id': catalog_file_id}}
@@ -200,12 +204,13 @@ def test_face_promote(authorized_client, server_with_analyzer):
     assert response.json() == {'status': 'ok', 'promoted': 1}
 
     methods = [c[0] for c in calls]
-    assert methods == ['GET', 'POST', 'PUT']
+    assert methods == ['GET', 'GET', 'POST', 'PUT']
     assert calls[0][1] == 'http://analyzer.test:8000/faces/7'
-    assert calls[1][2]['json']['add_tags'] == ['Alice']
-    assert calls[1][2]['json']['status'] == 'active'
-    assert 'tags' not in calls[1][2]['json']
-    assert calls[2][2]['json'] == {
+    assert calls[1][1] == 'http://analyzer.test:8000/scanned-files/11/faces'
+    assert calls[2][2]['json']['add_tags'] == ['Alice']
+    assert calls[2][2]['json']['status'] == 'active'
+    assert 'tags' not in calls[2][2]['json']
+    assert calls[3][2]['json'] == {
         'links': [{'scanned_file_id': 11, 'catalog_file_id': catalog_file_id}]
     }
 
@@ -266,6 +271,8 @@ def test_face_promote_empty_name_sends_no_add_tags(
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
                 {'status_code': 200, 'result': {'id': str(uuid.uuid4())}}
@@ -282,7 +289,7 @@ def test_face_promote_empty_name_sends_no_add_tags(
         )
 
     assert response.status_code == status.HTTP_200_OK
-    fileinfo_json = calls[1][2]['json']
+    fileinfo_json = calls[2][2]['json']
     assert 'add_tags' not in fileinfo_json
     assert fileinfo_json['status'] == 'active'
 
@@ -303,6 +310,8 @@ def test_face_promote_forbidden_from_fileinfo(authorized_client, server_with_ana
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
                 {'error': {'error_code': 'not_allowed', 'error_message': 'denied'}},
@@ -320,3 +329,264 @@ def test_face_promote_forbidden_from_fileinfo(authorized_client, server_with_ana
     assert response.status_code == status.HTTP_403_FORBIDDEN
     # При отказе в правах от fileinfo связь catalog-links не вызывается.
     assert not any('catalog-links' in c[1] for c in calls)
+
+
+# ---------------------------------------------------------------------------
+# Теги соседних лиц при промоушене (bulk-selection.md §4)
+# ---------------------------------------------------------------------------
+
+
+def _co_face(person_id=None, person_name=None):
+    """Минимальный FaceOut из `scanned-files/{id}/faces`."""
+    return {'person_id': person_id, 'person_name': person_name}
+
+
+@pytest.mark.django_db
+def test_face_promote_adds_co_person_names(authorized_client, server_with_analyzer):
+    face = {
+        'id': 7,
+        'scanned_file_id': 11,
+        'catalog_file_id': None,
+        'storage_id': str(uuid.uuid4()),
+        'folder_path': '2024/06',
+        'filename': 'IMG_0001.jpg',
+    }
+    co_faces = [
+        _co_face(person_id=str(uuid.uuid4()), person_name='Боря'),
+        _co_face(person_id=None, person_name=None),  # безымянное лицо
+    ]
+    calls = []
+
+    def side_effect(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == 'GET' and '/faces/7' in url:
+            return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response(co_faces)
+        if method == 'POST' and url.endswith('/storage/fileinfo'):
+            return _fake_response(
+                {'status_code': 200, 'result': {'id': str(uuid.uuid4())}}
+            )
+        if method == 'PUT' and '/catalog-links' in url:
+            return _fake_response({'linked': 1})
+        raise AssertionError(f'Unexpected request: {method} {url}')
+
+    with patch('requests.request', side_effect=side_effect):
+        response = authorized_client.post(
+            _url('face_promote', server_with_analyzer.id, face_id=7),
+            data={'name': 'Аня'},
+            format='json',
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert calls[2][2]['json']['add_tags'] == ['Аня', 'Боря']
+
+
+@pytest.mark.django_db
+def test_face_promote_empty_name_uses_co_person_names(
+    authorized_client, server_with_analyzer
+):
+    face = {
+        'id': 7,
+        'scanned_file_id': 11,
+        'catalog_file_id': None,
+        'storage_id': str(uuid.uuid4()),
+        'folder_path': '2024/06',
+        'filename': 'IMG_0001.jpg',
+    }
+    calls = []
+
+    def side_effect(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == 'GET' and '/faces/7' in url:
+            return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response(
+                [_co_face(person_id=str(uuid.uuid4()), person_name='Боря')]
+            )
+        if method == 'POST' and url.endswith('/storage/fileinfo'):
+            return _fake_response(
+                {'status_code': 200, 'result': {'id': str(uuid.uuid4())}}
+            )
+        if method == 'PUT' and '/catalog-links' in url:
+            return _fake_response({'linked': 1})
+        raise AssertionError(f'Unexpected request: {method} {url}')
+
+    with patch('requests.request', side_effect=side_effect):
+        response = authorized_client.post(
+            _url('face_promote', server_with_analyzer.id, face_id=7),
+            data={'name': ''},
+            format='json',
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert calls[2][2]['json']['add_tags'] == ['Боря']
+
+
+@pytest.mark.django_db
+def test_face_promote_no_names_sends_no_add_tags(
+    authorized_client, server_with_analyzer
+):
+    face = {
+        'id': 7,
+        'scanned_file_id': 11,
+        'catalog_file_id': None,
+        'storage_id': str(uuid.uuid4()),
+        'folder_path': '2024/06',
+        'filename': 'IMG_0001.jpg',
+    }
+    calls = []
+
+    def side_effect(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == 'GET' and '/faces/7' in url:
+            return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response([_co_face(person_id=None, person_name=None)])
+        if method == 'POST' and url.endswith('/storage/fileinfo'):
+            return _fake_response(
+                {'status_code': 200, 'result': {'id': str(uuid.uuid4())}}
+            )
+        if method == 'PUT' and '/catalog-links' in url:
+            return _fake_response({'linked': 1})
+        raise AssertionError(f'Unexpected request: {method} {url}')
+
+    with patch('requests.request', side_effect=side_effect):
+        response = authorized_client.post(
+            _url('face_promote', server_with_analyzer.id, face_id=7),
+            data={'name': ''},
+            format='json',
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert 'add_tags' not in calls[2][2]['json']
+
+
+@pytest.mark.django_db
+def test_face_promote_dedupes_duplicate_names(authorized_client, server_with_analyzer):
+    face = {
+        'id': 7,
+        'scanned_file_id': 11,
+        'catalog_file_id': None,
+        'storage_id': str(uuid.uuid4()),
+        'folder_path': '2024/06',
+        'filename': 'IMG_0001.jpg',
+    }
+    # Два лица «Аня» на фото → тег один.
+    co_faces = [
+        _co_face(person_id=str(uuid.uuid4()), person_name='Аня'),
+        _co_face(person_id=str(uuid.uuid4()), person_name='Аня'),
+    ]
+    calls = []
+
+    def side_effect(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == 'GET' and '/faces/7' in url:
+            return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response(co_faces)
+        if method == 'POST' and url.endswith('/storage/fileinfo'):
+            return _fake_response(
+                {'status_code': 200, 'result': {'id': str(uuid.uuid4())}}
+            )
+        if method == 'PUT' and '/catalog-links' in url:
+            return _fake_response({'linked': 1})
+        raise AssertionError(f'Unexpected request: {method} {url}')
+
+    with patch('requests.request', side_effect=side_effect):
+        response = authorized_client.post(
+            _url('face_promote', server_with_analyzer.id, face_id=7),
+            data={'name': 'Аня'},
+            format='json',
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert calls[2][2]['json']['add_tags'] == ['Аня']
+
+
+@pytest.mark.django_db
+def test_face_promote_co_faces_error_falls_back_to_name(
+    authorized_client, server_with_analyzer
+):
+    face = {
+        'id': 7,
+        'scanned_file_id': 11,
+        'catalog_file_id': None,
+        'storage_id': str(uuid.uuid4()),
+        'folder_path': '2024/06',
+        'filename': 'IMG_0001.jpg',
+    }
+    calls = []
+
+    def side_effect(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == 'GET' and '/faces/7' in url:
+            return _fake_response(face)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            return _fake_response({'detail': 'boom'}, status_code=500)
+        if method == 'POST' and url.endswith('/storage/fileinfo'):
+            return _fake_response(
+                {'status_code': 200, 'result': {'id': str(uuid.uuid4())}}
+            )
+        if method == 'PUT' and '/catalog-links' in url:
+            return _fake_response({'linked': 1})
+        raise AssertionError(f'Unexpected request: {method} {url}')
+
+    with patch('requests.request', side_effect=side_effect):
+        response = authorized_client.post(
+            _url('face_promote', server_with_analyzer.id, face_id=7),
+            data={'name': 'Alice'},
+            format='json',
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert calls[2][2]['json']['add_tags'] == ['Alice']
+
+
+@pytest.mark.django_db
+def test_cluster_promote_fetches_faces_once_per_file(
+    authorized_client, server_with_analyzer
+):
+    promotable = [
+        {
+            'scanned_file_id': 11,
+            'storage_id': str(uuid.uuid4()),
+            'folder_path': '2024/06',
+            'filename': 'IMG_0001.jpg',
+        },
+        {
+            'scanned_file_id': 22,
+            'storage_id': str(uuid.uuid4()),
+            'folder_path': '2024/07',
+            'filename': 'IMG_0002.jpg',
+        },
+    ]
+    faces_calls = []
+
+    def side_effect(method, url, **kwargs):
+        if method == 'GET' and '/promotable-files' in url:
+            return _fake_response(promotable)
+        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+            faces_calls.append(url)
+            return _fake_response([])
+        if method == 'POST' and url.endswith('/storage/fileinfo'):
+            return _fake_response(
+                {'status_code': 200, 'result': {'id': str(uuid.uuid4())}}
+            )
+        if method == 'PUT' and '/catalog-links' in url:
+            return _fake_response({'linked': 2})
+        raise AssertionError(f'Unexpected request: {method} {url}')
+
+    with patch('requests.request', side_effect=side_effect):
+        response = authorized_client.post(
+            _url('cluster_promote', server_with_analyzer.id, cluster_id=5),
+            data={'name': 'Alice'},
+            format='json',
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {'status': 'ok', 'promoted': 2}
+    assert faces_calls == [
+        'http://analyzer.test:8000/scanned-files/11/faces',
+        'http://analyzer.test:8000/scanned-files/22/faces',
+    ]

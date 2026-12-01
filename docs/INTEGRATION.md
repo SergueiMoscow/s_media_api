@@ -115,11 +115,17 @@
 
 1. `GET {analyzer_url}/clusters/{id}/promotable-files` (или `GET /faces/{id}`);
 2. для каждого файла `POST {server.url}/storage/fileinfo` с телом
-   `{ip, storage_id, folder_path, filename, add_tags: [name], status: 'active'}`
+   `{ip, storage_id, folder_path, filename, add_tags: [name, ...], status: 'active'}`
    (`add_tags` не стирает существующие теги; пустое имя — `add_tags` не шлётся;
    `status='active'` возвращает ранее убранный файл);
 3. `PUT {analyzer_url}/scanned-files/catalog-links` со связями
    (`scanned_file_id`, `catalog_file_id`).
+
+С релиза `albums-ux` к имени промотируемого лица в `add_tags` добавляются имена
+остальных названных лиц на том же фото: перед `fileinfo` API запрашивает
+`GET {analyzer_url}/scanned-files/{scanned_file_id}/faces` (без `rejected`) и
+собирает `person_name` лиц с непустым `person_id`; список дедуплицируется. Ошибка
+этого запроса не ломает промоушен (тег — только имя, как раньше).
 
 Поток `unpromote`: для каждого `catalog_file_id` — `POST {server.url}/storage/fileinfo`
 с `status='inactive'`, затем очистка связи `catalog_file_id=null`.

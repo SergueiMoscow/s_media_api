@@ -165,6 +165,10 @@ docs/                  # PROJECT.md, INTEGRATION.md
 ответа `POST /clusters/<id>/assign` вырезается `reference_embedding`. Подробнее —
 `docs/INTEGRATION.md`.
 
+Оркестрация промоушена (лицо/кластер → каталог) — `membership_views.py`: при
+промоушене к тегу имени добавляются имена остальных названных лиц на том же фото
+(`GET /scanned-files/{id}/faces`, с дедупликацией); подробнее — `docs/INTEGRATION.md` §5.
+
 ---
 
 ## 5. API-эндпоинты

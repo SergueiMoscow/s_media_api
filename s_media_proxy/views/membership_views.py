@@ -7,7 +7,9 @@
 """
 
 import json
+import logging
 
+import requests
 from rest_framework import permissions
 from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
@@ -16,6 +18,8 @@ from rest_framework.views import APIView
 
 from s_media_proxy.proxy_view_mixin import ProxyViewMixin
 from s_media_proxy.repository import get_owned_server
+
+logger = logging.getLogger(__name__)
 
 
 class CatalogMembershipBaseView(APIView, ProxyViewMixin):
@@ -62,12 +66,64 @@ class CatalogMembershipBaseView(APIView, ProxyViewMixin):
             return None, response
         return json.loads(response.content), None
 
+    @staticmethod
+    def _dedupe(names):
+        """Убирает пустые имена и повторы, сохраняя порядок."""
+        seen = set()
+        result = []
+        for name in names:
+            name = (name or '').strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            result.append(name)
+        return result
+
+    def _co_person_names(self, server, scanned_file_id):
+        """Имена названных лиц на фото (для `add_tags` при промоушене).
+
+        `GET {analyzer_url}/scanned-files/{scanned_file_id}/faces` (без
+        `include_rejected`). Возвращает `person_name` лиц с непустым `person_id`
+        и непустым именем. Ошибка узла/сети не пробрасывается клиенту — только
+        `logger.warning` и пустой список (промоушен продолжается).
+        """
+        try:
+            faces, error = self._proxy_json(
+                server,
+                'GET',
+                f'scanned-files/{scanned_file_id}/faces',
+                use_api_key=True,
+            )
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning(
+                'co-person names: faces fetch failed for scanned_file_id=%s: %s',
+                scanned_file_id,
+                exc,
+            )
+            return []
+        if error:
+            logger.warning(
+                'co-person names: faces fetch error for scanned_file_id=%s (HTTP %s)',
+                scanned_file_id,
+                error.status_code,
+            )
+            return []
+        names = []
+        for face in faces or []:
+            if face.get('person_id') is None:
+                continue
+            person_name = (face.get('person_name') or '').strip()
+            if person_name:
+                names.append(person_name)
+        return names
+
     def _promote_files(self, server, items, name: str):
         """Для списка элементов (PromoteItem/FaceOut) создаёт записи в каталоге.
 
         Возвращает (links, error) — список связей для `catalog-links`.
         """
         links = []
+        co_names_cache = {}
         for item in items:
             body = {
                 'ip': self._get_client_ip(),
@@ -76,10 +132,17 @@ class CatalogMembershipBaseView(APIView, ProxyViewMixin):
                 'filename': item['filename'],
                 'status': 'active',
             }
-            if name:
-                # add_tags добавляет тег, не стирая существующие; status='active'
-                # возвращает ранее убранный из каталога файл.
-                body['add_tags'] = [name]
+            scanned_file_id = item['scanned_file_id']
+            if scanned_file_id not in co_names_cache:
+                co_names_cache[scanned_file_id] = self._co_person_names(
+                    server, scanned_file_id
+                )
+            # add_tags добавляет теги, не стирая существующие; status='active'
+            # возвращает ранее убранный из каталога файл. Первым — имя
+            # промотируемого лица, затем имена остальных названных лиц на фото.
+            tags = self._dedupe([name] + co_names_cache[scanned_file_id])
+            if tags:
+                body['add_tags'] = tags
             result, error = self._proxy_json(
                 server, 'POST', 'storage/fileinfo', body=body
             )
@@ -87,7 +150,7 @@ class CatalogMembershipBaseView(APIView, ProxyViewMixin):
                 return None, error
             links.append(
                 {
-                    'scanned_file_id': item['scanned_file_id'],
+                    'scanned_file_id': scanned_file_id,
                     'catalog_file_id': result['result']['id'],
                 }
             )
