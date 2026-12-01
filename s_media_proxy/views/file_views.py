@@ -96,13 +96,163 @@ class CatalogFileViewSet(BaseAPIView, ProxyViewMixin):
         # При удалении из каталога (status='inactive') дополнительно чистим связь
         # в анализаторе. Если анализатор недоступен или вернул ошибку — это не
         # повод ломать клиента: файл уже скрыт, связь исправит сверка.
-        if (
-            result.status_code < 400
-            and (request.data or {}).get('status') == 'inactive'
-            and self.server.analyzer_url
-        ):
-            self._clear_analyzer_link(result)
+        if result.status_code < 400 and self.server.analyzer_url:
+            if (request.data or {}).get('status') == 'inactive':
+                self._clear_analyzer_link(result)
+            else:
+                result = self._sync_face_tags(request, result)
         return result
+
+    def _analyzer_call(self, method: str, path: str, params=None, json_body=None):
+        """Прямой вызов анализатора узла. Возвращает JSON или None при ошибке."""
+        url = f'{self.server.analyzer_url.rstrip("/")}/{path}'
+        headers = {'X-USER-ID': str(self.request.user.public_id)}
+        if self.server.analyzer_api_key:
+            headers['X-API-Key'] = self.server.analyzer_api_key
+        resp = requests.request(
+            method,
+            url,
+            params=params,
+            json=json_body,
+            headers=headers,
+            timeout=self.timeout_proxy_request,
+        )
+        if resp.status_code >= 400:
+            logger.warning(
+                f'fileinfo face tags: analyzer {method} {path} -> HTTP {resp.status_code}'
+            )
+            return None
+        return json.loads(resp.content)
+
+    def _sync_face_tags(self, request, response):
+        """Подтягивает теги из лиц, когда файл из хранилища попадает в каталог.
+
+        Срабатывает для запроса по пути (`folder_path` + `filename`), если файл
+        после сохранения `active`, а в анализаторе у него ещё нет связи с этой
+        записью каталога. Тогда имена названных лиц на фото добавляются тегами
+        (`add_tags`), и связь записывается (`catalog-links`). Связь — маркер
+        «уже синхронизирован»: удалённый вручную тег человека потом не вернётся.
+
+        Любая ошибка — только warning: клиент получает исходный успешный ответ.
+        """
+        data = request.data if isinstance(request.data, dict) else {}
+        file_info = self._active_file_info(data, response)
+        if file_info is None:
+            return response
+        catalog_file_id = str(file_info['id'])
+
+        try:
+            scanned_file = self._find_scanned_file(data)
+            if not scanned_file:
+                return response
+            if str(scanned_file.get('catalog_file_id') or '') == catalog_file_id:
+                return response
+            faces = self._analyzer_call(
+                'GET', f'scanned-files/{scanned_file["id"]}/faces'
+            )
+            if faces is None:
+                return response
+
+            missing = self._missing_face_names(faces, file_info.get('tags'))
+            if missing:
+                tagged = self._add_face_tags(request, catalog_file_id, missing)
+                if tagged is None:
+                    # Связь не пишем — попробуем снова при следующем сохранении.
+                    return response
+                response = tagged
+
+            self._analyzer_call(
+                'PUT',
+                'scanned-files/catalog-links',
+                json_body={
+                    'links': [
+                        {
+                            'scanned_file_id': scanned_file['id'],
+                            'catalog_file_id': catalog_file_id,
+                        }
+                    ]
+                },
+            )
+        except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+            logger.warning(
+                f'fileinfo face tags: sync failed for {catalog_file_id}: {e}'
+            )
+        return response
+
+    @staticmethod
+    def _active_file_info(data, response):
+        """`result` ответа сервиса, если запрос по пути и файл `active`, иначе None."""
+        if not data.get('filename') or data.get('id'):
+            return None
+        try:
+            file_info = json.loads(response.content)['result']
+        except (ValueError, KeyError, TypeError):
+            return None
+        if not isinstance(file_info, dict) or not file_info.get('id'):
+            return None
+        if file_info.get('status') != 'active':
+            return None
+        return file_info
+
+    def _find_scanned_file(self, data):
+        """Файл анализатора по пути хранилища (или None).
+
+        Совпадение пути проверяется и здесь: анализатор без фильтра `filename`
+        (старая версия) вернул бы первый файл папки — чужие теги и связь.
+        """
+        folder_path = (data.get('folder_path') or '').strip('/')
+        scanned = self._analyzer_call(
+            'GET',
+            'scanned-files',
+            params={
+                'storage_id': str(self.storage_id),
+                'folder_path': folder_path,
+                'filename': data['filename'],
+                'limit': 1,
+            },
+        )
+        for item in (scanned or {}).get('items') or []:
+            if (
+                item.get('filename') == data['filename']
+                and (item.get('folder_path') or '').strip('/') == folder_path
+            ):
+                return item
+        return None
+
+    @staticmethod
+    def _missing_face_names(faces, tags):
+        """Имена названных лиц, которых ещё нет в тегах (без повторов, по порядку)."""
+        existing = set(tags or [])
+        missing = []
+        for face in faces:
+            name = (face.get('person_name') or '').strip()
+            if face.get('person_id') and name and name not in existing:
+                existing.add(name)
+                missing.append(name)
+        return missing
+
+    def _add_face_tags(self, request, catalog_file_id, names):
+        """`add_tags` записи каталога. Возвращает ответ сервиса или None при ошибке."""
+        tagged = self._proxy_request(
+            method='POST',
+            request_url=f'{self.server.url}/storage/fileinfo',
+            request=request,
+            json_data={
+                'ip': self.ip,
+                'storage_id': str(self.storage_id),
+                'id': catalog_file_id,
+                'add_tags': names,
+            },
+            api_key=self.server.service_api_key or None,
+            forward_request_body=False,
+        )
+        if tagged.status_code >= 400:
+            logger.warning(
+                f'fileinfo face tags: add_tags failed for {catalog_file_id}: '
+                f'HTTP {tagged.status_code}'
+            )
+            return None
+        return tagged
 
     def _clear_analyzer_link(self, response):
         try:
