@@ -5,12 +5,14 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import requests
 from django.conf import settings
 from django.utils import timezone
 from rest_framework import status
 
 from s_media_proxy.models import Album, AlbumItem, Server, ShareLink, User
 from s_media_proxy.signing import sign, verify
+from tests.factories import info_response
 
 
 @pytest.fixture
@@ -120,11 +122,13 @@ def test_share_foreign_album_404(authorized_client, album):
 
 
 @pytest.mark.django_db
-def test_public_album_valid(client, album):
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_public_album_valid(mock_get, client, album):
     share = _make_share(album, token='tok123')
     item = AlbumItem.objects.create(
         album=album, catalog_file_id=uuid.uuid4(), type='jpg'
     )
+    mock_get.return_value = info_response()
 
     response = client.get(f'/s/{share.token}')
     assert response.status_code == status.HTTP_200_OK
@@ -176,6 +180,67 @@ def test_public_album_expired_404(client, album):
 @pytest.mark.django_db
 def test_public_album_unknown_404(client):
     assert client.get('/s/does-not-exist').status_code == status.HTTP_404_NOT_FOUND
+
+
+@pytest.mark.django_db
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_public_album_items_enriched_with_note_tags(mock_get, client, album):
+    share = _make_share(album, token='tok-meta')
+    item = AlbumItem.objects.create(
+        album=album, catalog_file_id=uuid.uuid4(), type='jpg'
+    )
+    mock_get.return_value = info_response(
+        files=[
+            {'id': str(item.catalog_file_id), 'note': 'описание', 'tags': ['отпуск']}
+        ]
+    )
+
+    response = client.get(f'/s/{share.token}')
+    assert response.status_code == status.HTTP_200_OK
+
+    item_data = response.data['items'][0]
+    assert item_data['catalog_file_id'] == str(item.catalog_file_id)
+    assert item_data['type'] == 'jpg'
+    assert item_data['note'] == 'описание'
+    assert item_data['tags'] == ['отпуск']
+    # preview_url/file_url по-прежнему подписанные и абсолютные.
+    assert item_data['preview_url'].startswith(
+        f'{settings.PUBLIC_BASE_URL.rstrip("/")}/media/preview/'
+    )
+    assert item_data['file_url'].startswith(
+        f'{settings.PUBLIC_BASE_URL.rstrip("/")}/media/file/'
+    )
+
+
+@pytest.mark.django_db
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_public_album_items_missing_file_note_null(mock_get, client, album):
+    share = _make_share(album, token='tok-missing')
+    item = AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4())
+    mock_get.return_value = info_response(files=[])
+
+    response = client.get(f'/s/{share.token}')
+    assert response.status_code == status.HTTP_200_OK
+
+    item_data = response.data['items'][0]
+    assert item_data['catalog_file_id'] == str(item.catalog_file_id)
+    assert item_data['note'] is None
+    assert item_data['tags'] == []
+
+
+@pytest.mark.django_db
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_public_album_items_node_error_note_null(mock_get, client, album):
+    share = _make_share(album, token='tok-error')
+    AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4())
+    mock_get.side_effect = requests.ConnectionError('boom')
+
+    response = client.get(f'/s/{share.token}')
+    assert response.status_code == status.HTTP_200_OK
+
+    item_data = response.data['items'][0]
+    assert item_data['note'] is None
+    assert item_data['tags'] == []
 
 
 # ---------------------------------------------------------------------------

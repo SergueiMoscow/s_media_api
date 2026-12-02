@@ -224,6 +224,14 @@ docs/                  # PROJECT.md, INTEGRATION.md
 | `/admin/` | Django admin |
 | `/api-auth/` | browsable API login (DRF) |
 
+Элементы альбома (`GET /albums/{album_id}/items` и `GET /s/{token}`) обогащаются
+живыми `note`/`tags`: API батчем тянет метаданные из `s_media_service`
+(`GET /catalog/info?ids=<uuid>,<uuid>,…`; заголовки `X-API-Key` =
+`service_api_key`, `X-USER-ID`). `note`/`tags` **не хранятся** в `AlbumItem` и
+не устаревают. Если `catalog_file_id` отсутствует в ответе сервиса или узел
+недоступен/вернул ошибку — элемент отдаётся с `note: null`, `tags: []`, запрос
+альбома не падает.
+
 ---
 
 ## 6. Конфигурация (`.env`)

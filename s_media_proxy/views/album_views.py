@@ -1,6 +1,9 @@
+import logging
 import secrets
 import uuid
 
+import requests
+from django.db import connection
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -18,6 +21,79 @@ from s_media_proxy.serializers import (
     ShareLinkSerializer,
 )
 from s_media_proxy.signing import build_media_url
+
+logger = logging.getLogger(__name__)
+
+# Таймаут на GET /catalog/info (обогащение элементов альбома note/tags).
+CATALOG_INFO_TIMEOUT = 10
+
+
+def _fetch_catalog_info(server, ids, user_id):
+    """`GET /catalog/info` узла → payload (dict) или `None` при любой ошибке."""
+    url = f'{server.url.rstrip("/")}/catalog/info?ids={",".join(ids)}'
+    headers = {'X-USER-ID': user_id or ''}
+    if server.service_api_key:
+        headers['X-API-Key'] = server.service_api_key
+
+    # Не держим соединение с БД на время блокирующего HTTP-запроса (как в
+    # `_proxy_request`); оно переоткроется лениво при следующем обращении к ORM.
+    connection.close()
+
+    try:
+        response = requests.get(url, headers=headers, timeout=CATALOG_INFO_TIMEOUT)
+    except requests.RequestException as exc:
+        logger.warning(f'albums: catalog/info failed for {server.url}: {exc}')
+        return None
+
+    if response.status_code != 200:
+        logger.warning(
+            f'albums: catalog/info returned HTTP {response.status_code} '
+            f'for {server.url}'
+        )
+        return None
+
+    try:
+        return response.json()
+    except ValueError:
+        logger.warning(f'albums: catalog/info invalid JSON for {server.url}')
+        return None
+
+
+def _parse_files_meta(payload):
+    """`{"files": [...]}` → `{file_id: {"note": …, "tags": […]}}`."""
+    if not isinstance(payload, dict):
+        return {}
+    meta = {}
+    for file in payload.get('files') or []:
+        if not isinstance(file, dict):
+            continue
+        file_id = file.get('id')
+        if file_id is None:
+            continue
+        meta[str(file_id)] = {
+            'note': file.get('note'),
+            'tags': list(file.get('tags') or []),
+        }
+    return meta
+
+
+def fetch_items_meta(server, catalog_file_ids, user_id=''):
+    """Живые метаданные файлов (`note`/`tags`) из s_media_service.
+
+    Батчем тянет `GET {server.url}/catalog/info?ids=<uuid>,<uuid>,…` и возвращает
+    мапу `{file_id: {"note": …, "tags": […]}}`. Любая ошибка (узел недоступен,
+    не-200, невалидный JSON) → `{}`: запрос альбома не падает, элементы отдаются
+    с `note: null`, `tags: []`.
+    """
+    ids = [str(file_id) for file_id in catalog_file_ids if file_id]
+    if not ids:
+        return {}
+
+    payload = _fetch_catalog_info(server, ids, user_id)
+    if payload is None:
+        return {}
+
+    return _parse_files_meta(payload)
 
 
 def _albums_for(user):
@@ -74,8 +150,20 @@ class AlbumDetailView(APIView):
 class AlbumItemsView(APIView):
     def get(self, request: Request, album_id: uuid.UUID):
         album = get_object_or_404(Album, id=album_id, owner=request.user)
-        items = album.items.order_by('sort_order', 'added_at')
-        return Response(AlbumItemSerializer(items, many=True).data)
+        items = list(album.items.order_by('sort_order', 'added_at'))
+        meta = fetch_items_meta(
+            album.server,
+            [item.catalog_file_id for item in items],
+            user_id=str(request.user.public_id),
+        )
+        data = []
+        for item in items:
+            entry = AlbumItemSerializer(item).data
+            info = meta.get(str(item.catalog_file_id), {})
+            entry['note'] = info.get('note')
+            entry['tags'] = info.get('tags', [])
+            data.append(entry)
+        return Response(data)
 
     def post(self, request: Request, album_id: uuid.UUID):
         album = get_object_or_404(Album, id=album_id, owner=request.user)
@@ -202,13 +290,16 @@ class PublicAlbumView(APIView):
 
         album = link.album
         server_id = album.server_id
-        items = album.items.order_by('sort_order', 'added_at')
+        items = list(album.items.order_by('sort_order', 'added_at'))
+        meta = fetch_items_meta(album.server, [item.catalog_file_id for item in items])
         data = {
             'album': {'name': album.name},
             'items': [
                 {
                     'catalog_file_id': str(item.catalog_file_id),
                     'type': item.type,
+                    'note': meta.get(str(item.catalog_file_id), {}).get('note'),
+                    'tags': meta.get(str(item.catalog_file_id), {}).get('tags', []),
                     'preview_url': build_media_url(
                         'preview', server_id, str(item.catalog_file_id)
                     ),

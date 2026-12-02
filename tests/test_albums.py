@@ -1,9 +1,13 @@
 import uuid
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 import pytest
+import requests
 from rest_framework import status
 
 from s_media_proxy.models import Album, AlbumItem, Server, User
+from tests.factories import info_response
 
 
 @pytest.fixture
@@ -206,7 +210,8 @@ def test_batch_empty_items_400(authorized_client, album):
 
 
 @pytest.mark.django_db
-def test_list_items_sorted(authorized_client, album):
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_list_items_sorted(mock_get, authorized_client, album):
     f1 = AlbumItem.objects.create(
         album=album, catalog_file_id=uuid.uuid4(), sort_order=2
     )
@@ -216,12 +221,16 @@ def test_list_items_sorted(authorized_client, album):
     f3 = AlbumItem.objects.create(
         album=album, catalog_file_id=uuid.uuid4(), sort_order=1
     )
+    mock_get.return_value = info_response()
 
     response = authorized_client.get(f'/albums/{album.id}/items/')
     assert response.status_code == status.HTTP_200_OK
     assert [item['sort_order'] for item in response.data] == [1, 1, 2]
     ids = [item['id'] for item in response.data]
     assert set(ids) == {str(f1.id), str(f2.id), str(f3.id)}
+    # Узел недоступен/пусто → элементы отдаются с пустыми note/tags.
+    assert all(item['note'] is None for item in response.data)
+    assert all(item['tags'] == [] for item in response.data)
 
 
 @pytest.mark.django_db
@@ -242,3 +251,86 @@ def test_delete_item(authorized_client, album):
     response = authorized_client.delete(f'/albums/{album.id}/items/{item.id}/')
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert not AlbumItem.objects.filter(id=item.id).exists()
+
+
+# ---------------------------------------------------------------------------
+# Обогащение элементов живыми note/tags (GET /catalog/info)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_list_items_enriched_with_note_tags(mock_get, authorized_client, album):
+    f1 = AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4(), type='jpg')
+    f2 = AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4(), type='mp4')
+
+    mock_get.return_value = info_response(
+        files=[
+            {
+                'id': str(f1.catalog_file_id),
+                'note': 'описание',
+                'tags': ['отпуск', 'семья'],
+            },
+            {'id': str(f2.catalog_file_id), 'note': None, 'tags': []},
+        ]
+    )
+
+    response = authorized_client.get(f'/albums/{album.id}/items/')
+    assert response.status_code == status.HTTP_200_OK
+
+    by_id = {item['catalog_file_id']: item for item in response.data}
+    assert by_id[str(f1.catalog_file_id)]['note'] == 'описание'
+    assert by_id[str(f1.catalog_file_id)]['tags'] == ['отпуск', 'семья']
+    assert by_id[str(f2.catalog_file_id)]['note'] is None
+    assert by_id[str(f2.catalog_file_id)]['tags'] == []
+
+    # ids в запросе к узлу — именно список id элементов альбома.
+    url = urlparse(mock_get.call_args[0][0])
+    assert url.path == '/catalog/info'
+    requested_ids = set(parse_qs(url.query)['ids'][0].split(','))
+    assert requested_ids == {str(f1.catalog_file_id), str(f2.catalog_file_id)}
+
+
+@pytest.mark.django_db
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_list_items_missing_file_note_null(mock_get, authorized_client, album):
+    f1 = AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4())
+    f2 = AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4())
+
+    mock_get.return_value = info_response(
+        files=[{'id': str(f1.catalog_file_id), 'note': 'есть', 'tags': ['тег']}]
+    )
+
+    response = authorized_client.get(f'/albums/{album.id}/items/')
+    assert response.status_code == status.HTTP_200_OK
+
+    by_id = {item['catalog_file_id']: item for item in response.data}
+    assert by_id[str(f1.catalog_file_id)]['note'] == 'есть'
+    assert by_id[str(f1.catalog_file_id)]['tags'] == ['тег']
+    # Файла нет в ответе /catalog/info → note null, tags [].
+    assert by_id[str(f2.catalog_file_id)]['note'] is None
+    assert by_id[str(f2.catalog_file_id)]['tags'] == []
+
+
+@pytest.mark.django_db
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_list_items_node_500_graceful(mock_get, authorized_client, album):
+    AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4())
+    mock_get.return_value = info_response(status_code=500)
+
+    response = authorized_client.get(f'/albums/{album.id}/items/')
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data[0]['note'] is None
+    assert response.data[0]['tags'] == []
+
+
+@pytest.mark.django_db
+@patch('s_media_proxy.views.album_views.requests.get')
+def test_list_items_node_network_error_graceful(mock_get, authorized_client, album):
+    AlbumItem.objects.create(album=album, catalog_file_id=uuid.uuid4())
+    mock_get.side_effect = requests.ConnectionError('boom')
+
+    response = authorized_client.get(f'/albums/{album.id}/items/')
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data[0]['note'] is None
+    assert response.data[0]['tags'] == []
