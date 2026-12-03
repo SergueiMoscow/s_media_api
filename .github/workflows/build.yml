@@ -38,6 +38,7 @@ jobs:
           tags: |
             type=raw,value=${{ github.sha }}
             type=ref,event=branch
+            type=ref,event=tag
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
 
       - name: Build and push
