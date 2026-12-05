@@ -60,7 +60,7 @@ def test_cluster_promote(authorized_client, auth_user, server_with_analyzer):
         calls.append((method, url, kwargs))
         if method == 'GET' and '/promotable-files' in url:
             return _fake_response(promotable)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             idx = sum(1 for c in calls if c[1].endswith('/storage/fileinfo')) - 1
@@ -85,7 +85,7 @@ def test_cluster_promote(authorized_client, auth_user, server_with_analyzer):
     assert methods == ['GET', 'GET', 'POST', 'GET', 'POST', 'PUT']
 
     # GET promotable-files с X-API-Key
-    assert calls[0][1] == 'http://analyzer.test:8000/clusters/5/promotable-files'
+    assert calls[0][1] == 'http://analyzer.test:8000/clusters/5/promotable-files?storage_ids=00000000-0000-0000-0000-0000000000aa'
     assert calls[0][2]['headers']['X-API-Key'] == 'secret-key'
 
     # POST fileinfo с add_tags-именем, status='active' и ip
@@ -183,7 +183,7 @@ def test_face_promote(authorized_client, server_with_analyzer):
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
@@ -205,8 +205,8 @@ def test_face_promote(authorized_client, server_with_analyzer):
 
     methods = [c[0] for c in calls]
     assert methods == ['GET', 'GET', 'POST', 'PUT']
-    assert calls[0][1] == 'http://analyzer.test:8000/faces/7'
-    assert calls[1][1] == 'http://analyzer.test:8000/scanned-files/11/faces'
+    assert calls[0][1] == 'http://analyzer.test:8000/faces/7?storage_ids=00000000-0000-0000-0000-0000000000aa'
+    assert calls[1][1] == 'http://analyzer.test:8000/scanned-files/11/faces?storage_ids=00000000-0000-0000-0000-0000000000aa'
     assert calls[2][2]['json']['add_tags'] == ['Alice']
     assert calls[2][2]['json']['status'] == 'active'
     assert 'tags' not in calls[2][2]['json']
@@ -271,7 +271,7 @@ def test_face_promote_empty_name_sends_no_add_tags(
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
@@ -310,7 +310,7 @@ def test_face_promote_forbidden_from_fileinfo(authorized_client, server_with_ana
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
@@ -361,7 +361,7 @@ def test_face_promote_adds_co_person_names(authorized_client, server_with_analyz
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response(co_faces)
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
@@ -400,7 +400,7 @@ def test_face_promote_empty_name_uses_co_person_names(
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response(
                 [_co_face(person_id=str(uuid.uuid4()), person_name='Боря')]
             )
@@ -441,7 +441,7 @@ def test_face_promote_no_names_sends_no_add_tags(
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response([_co_face(person_id=None, person_name=None)])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
@@ -483,7 +483,7 @@ def test_face_promote_dedupes_duplicate_names(authorized_client, server_with_ana
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response(co_faces)
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
@@ -522,7 +522,7 @@ def test_face_promote_co_faces_error_falls_back_to_name(
         calls.append((method, url, kwargs))
         if method == 'GET' and '/faces/7' in url:
             return _fake_response(face)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             return _fake_response({'detail': 'boom'}, status_code=500)
         if method == 'POST' and url.endswith('/storage/fileinfo'):
             return _fake_response(
@@ -566,7 +566,7 @@ def test_cluster_promote_fetches_faces_once_per_file(
     def side_effect(method, url, **kwargs):
         if method == 'GET' and '/promotable-files' in url:
             return _fake_response(promotable)
-        if method == 'GET' and '/scanned-files/' in url and url.endswith('/faces'):
+        if method == 'GET' and '/scanned-files/' in url and url.split('?')[0].endswith('/faces'):
             faces_calls.append(url)
             return _fake_response([])
         if method == 'POST' and url.endswith('/storage/fileinfo'):
@@ -587,6 +587,6 @@ def test_cluster_promote_fetches_faces_once_per_file(
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {'status': 'ok', 'promoted': 2}
     assert faces_calls == [
-        'http://analyzer.test:8000/scanned-files/11/faces',
-        'http://analyzer.test:8000/scanned-files/22/faces',
+        'http://analyzer.test:8000/scanned-files/11/faces?storage_ids=00000000-0000-0000-0000-0000000000aa',
+        'http://analyzer.test:8000/scanned-files/22/faces?storage_ids=00000000-0000-0000-0000-0000000000aa',
     ]

@@ -41,7 +41,15 @@ from s_media_proxy.views.storage_views import (
     StorageListViewSet,
     StorageViewSet,
 )
-from s_media_proxy.views.tag_views import ServerTags
+from s_media_proxy.views.sharing_views import (
+    AliasDetailView,
+    AliasListView,
+    GrantDetailView,
+    GrantListCreateView,
+    GrantsReceivedView,
+    MeView,
+)
+from s_media_proxy.views.tag_views import ServerTags, TagRenameView
 from s_media_proxy.views.upload_view import upload_file
 
 router = routers.DefaultRouter()
@@ -56,6 +64,13 @@ urlpatterns = [
     path('api/token/verify/', TokenVerifyView.as_view(), name='token_verify'),
     # Servers
     path('', include(router.urls)),
+    # shared-users: пользователь, доступы, алиасы
+    path('me/', MeView.as_view(), name='me'),
+    path('grants/', GrantListCreateView.as_view(), name='grant-list'),
+    path('grants/received/', GrantsReceivedView.as_view(), name='grant-received'),
+    path('grants/<int:grant_id>/', GrantDetailView.as_view(), name='grant-detail'),
+    path('aliases/', AliasListView.as_view(), name='alias-list'),
+    path('aliases/<int:alias_id>/', AliasDetailView.as_view(), name='alias-detail'),
     # Albums
     path('albums/', AlbumListCreateView.as_view(), name='album-list'),
     path(
@@ -150,6 +165,11 @@ urlpatterns = [
         'catalog/tags/<int:server_id>/',
         ServerTags.as_view(),
         name='server_tags',
+    ),
+    path(
+        'catalog/tags/<int:server_id>/rename/',
+        TagRenameView.as_view(),
+        name='server_tags_rename',
     ),
     # main page
     path(

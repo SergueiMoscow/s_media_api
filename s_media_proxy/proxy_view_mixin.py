@@ -50,6 +50,9 @@ def _base_url(url: str) -> str:
 
 class ProxyViewMixin(ABC):
     timeout_proxy_request: int = 60
+    # shared-users: заголовки пользователя для узла (X-USER-ID владельца + X-ACTOR-ID),
+    # задаются вью после resolve_access (`Access.headers()`). None — X-USER-ID текущего.
+    user_headers: dict | None = None
 
     def _proxy_request(
         self,
@@ -73,6 +76,8 @@ class ProxyViewMixin(ABC):
             'X-USER-ID': user_id,
             'X-REQUEST-ID': str(uuid.uuid4()),
         }
+        if self.user_headers:
+            request_header.update(self.user_headers)
         if api_key:
             request_header['X-API-Key'] = api_key
 

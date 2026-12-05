@@ -43,10 +43,27 @@ class ServerSerializer(serializers.ModelSerializer):
 class AlbumSerializer(serializers.ModelSerializer):
     server_id = serializers.PrimaryKeyRelatedField(source='server', read_only=True)
     items_count = serializers.IntegerField(read_only=True)
+    owner_username = serializers.CharField(source='owner.username', read_only=True)
+    is_mine = serializers.SerializerMethodField()
 
     class Meta:
         model = Album
-        fields = ('id', 'server_id', 'name', 'created_at', 'updated_at', 'items_count')
+        fields = (
+            'id',
+            'server_id',
+            'name',
+            'created_at',
+            'updated_at',
+            'items_count',
+            'owner_username',
+            'is_mine',
+        )
+
+    def get_is_mine(self, album) -> bool:
+        request = self.context.get('request')
+        if request is None:
+            return True
+        return album.owner_id == request.user.id
 
 
 class AlbumItemSerializer(serializers.ModelSerializer):

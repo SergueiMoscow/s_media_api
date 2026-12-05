@@ -92,3 +92,19 @@ def created_multiple_servers(auth_user, faker):
     ]
     Server.objects.bulk_create(servers)
     yield servers
+
+
+# shared-users: хранилища владельца на узле (область анализатора, теги, переименование).
+OWN_STORAGE_ID = '00000000-0000-0000-0000-0000000000aa'
+
+
+@pytest.fixture(autouse=True)
+def owner_storages():
+    """По умолчанию у владельца узла одно хранилище OWN_STORAGE_ID (без HTTP к узлу)."""
+    from django.core.cache import cache
+
+    cache.clear()
+    storages = [{'id': OWN_STORAGE_ID, 'name': 'own'}]
+    with patch('s_media_proxy.access.fetch_owner_storages', return_value=storages) as mock:
+        yield mock
+    cache.clear()

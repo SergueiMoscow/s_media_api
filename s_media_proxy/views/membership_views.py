@@ -17,7 +17,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from s_media_proxy.proxy_view_mixin import ProxyViewMixin
-from s_media_proxy.repository import get_owned_server
+from s_media_proxy.access import LEVEL_ANNOTATE, ROLE_OWNER, resolve_access
+from s_media_proxy.aliases import AliasMap
+from s_media_proxy.views.analyzer_views import scoped_query
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +29,27 @@ class CatalogMembershipBaseView(APIView, ProxyViewMixin):
 
     permission_classes = [permissions.IsAuthenticated]
     timeout_proxy_request = 60
+    # promote — гость с annotate; unpromote (убрать из каталога) — только владелец.
+    need = LEVEL_ANNOTATE
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.access = None
+        self.scope_query = ''
 
     def _resolve_server(self, server_id: int):
-        server = get_owned_server(self.request, server_id)
+        self.access = resolve_access(self.request, server_id, self.need)
+        server = self.access.server
         if not server.analyzer_url:
             raise NotFound(detail='Analyzer not configured for this server')
+        # fileinfo в сервис — от владельца с actor'ом; анализатор — в области annotate.
+        self.user_headers = self.access.headers()
+        self.scope_query = scoped_query('', self.access.storage_ids(LEVEL_ANNOTATE))
         return server
+
+    def _canonical_name(self) -> str:
+        name = (self.request.data or {}).get('name') or ''
+        return AliasMap.for_access(self.access).to_canonical(name)
 
     def _get_client_ip(self) -> str:
         x_forwarded_for = self.request.META.get('HTTP_X_FORWARDED_FOR')
@@ -50,6 +67,8 @@ class CatalogMembershipBaseView(APIView, ProxyViewMixin):
         """
         base_url = server.analyzer_url if use_api_key else server.url
         url = f'{base_url.rstrip("/")}/{path}'
+        if use_api_key and self.scope_query:
+            url = f'{url}{"&" if "?" in path else "?"}{self.scope_query}'
         response = self._proxy_request(
             request_url=url,
             request=self.request,
@@ -193,7 +212,7 @@ class CatalogMembershipBaseView(APIView, ProxyViewMixin):
 class ClusterPromoteView(CatalogMembershipBaseView):
     def post(self, request: Request, server_id: int, cluster_id: int):
         server = self._resolve_server(server_id)
-        name = (request.data or {}).get('name') or ''
+        name = self._canonical_name()
 
         items, error = self._proxy_json(
             server, 'GET', f'clusters/{cluster_id}/promotable-files', use_api_key=True
@@ -213,6 +232,8 @@ class ClusterPromoteView(CatalogMembershipBaseView):
 
 
 class ClusterUnpromoteView(CatalogMembershipBaseView):
+    need = ROLE_OWNER
+
     def post(self, request: Request, server_id: int, cluster_id: int):
         server = self._resolve_server(server_id)
 
@@ -255,7 +276,7 @@ class ClusterUnpromoteView(CatalogMembershipBaseView):
 class FacePromoteView(CatalogMembershipBaseView):
     def post(self, request: Request, server_id: int, face_id: int):
         server = self._resolve_server(server_id)
-        name = (request.data or {}).get('name') or ''
+        name = self._canonical_name()
 
         face, error = self._proxy_json(
             server, 'GET', f'faces/{face_id}', use_api_key=True
@@ -275,6 +296,8 @@ class FacePromoteView(CatalogMembershipBaseView):
 
 
 class FaceUnpromoteView(CatalogMembershipBaseView):
+    need = ROLE_OWNER
+
     def post(self, request: Request, server_id: int, face_id: int):
         server = self._resolve_server(server_id)
 

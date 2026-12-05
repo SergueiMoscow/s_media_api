@@ -190,3 +190,29 @@
 - **`PUT /persons/sync`** — справочник людей + эталонные эмбеддинги от API к
   анализатору; требует хранения справочника людей в БД API (отдельная
   подзадача, см. ТЗ v2 раздел 15).
+
+## 8. Общий доступ пользователей (релиз shared-users)
+
+Контракт: `contracts/shared-users.md`. Кратко:
+
+- **Гранты** `StorageGrant(owner, grantee, server, storage_id, level)` — доступ к
+  хранилищу целиком, `level` = `view` / `annotate`. `server` — строка `Server` владельца;
+  гость ходит через `server_id` владельца. Эндпоинты: `/grants/`, `/grants/received/`,
+  `/grants/<id>/`, `/me/`.
+- **Проверка прав** — `s_media_proxy/access.py::resolve_access(request, server_id, need)`
+  вместо `get_owned_server` (кроме операций только владельца: CRUD хранилищ, `/servers`,
+  `upload`, выдача грантов). Вью кладут `Access.headers()` в `self.user_headers`:
+  `X-USER-ID` = владелец (проверки сервиса прежние), `X-ACTOR-ID` = actor.
+- **Смотреть как X:** `?view_as=<user_id>` на GET (владелец, у X есть его грант).
+- **Алиасы** `NameAlias(user, owner, canonical, alias)` — `/aliases/`. Перевод — только
+  через `s_media_proxy/aliases.py::AliasMap` (ответы canonical→alias, запросы обратно).
+- **Анализатор:** generic-прокси и promote всегда добавляют `storage_ids` (хранилища
+  actor'а; владельцу — все его хранилища на узле из `GET /storages/` сервиса, кеш 60 с;
+  узел не ответил → 502). Служебные пути (`admin/*`, `stats`, `queue`, `…/rescan`) —
+  только владелец. `unpromote` — только владелец.
+- **Альбомы:** гость с `annotate` создаёт альбомы на узле владельца; добавлять можно
+  только файлы доступных хранилищ (`storage_id` из `GET /catalog/info`), батч
+  возвращает `rejected`. При чтении файлы из отозванных хранилищ не отдаются;
+  метаданные — проекция автора альбома (и на `/s/{token}`). Владелец узла видит альбомы
+  гостей: `GET /albums/?shared=1` (только чтение).
+- **Медиа** `/preview`, `/file` без JWT — без изменений (доступ по знанию uuid).

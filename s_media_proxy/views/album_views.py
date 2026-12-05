@@ -13,8 +13,9 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from s_media_proxy.models import Album, AlbumItem, ShareLink
-from s_media_proxy.repository import get_owned_server
+from s_media_proxy.access import LEVEL_ANNOTATE, resolve_access
+from s_media_proxy.aliases import AliasMap
+from s_media_proxy.models import Album, AlbumItem, ShareLink, StorageGrant
 from s_media_proxy.serializers import (
     AlbumItemSerializer,
     AlbumSerializer,
@@ -28,10 +29,12 @@ logger = logging.getLogger(__name__)
 CATALOG_INFO_TIMEOUT = 10
 
 
-def _fetch_catalog_info(server, ids, user_id):
+def _fetch_catalog_info(server, ids, user_id, actor_id=None):
     """`GET /catalog/info` узла → payload (dict) или `None` при любой ошибке."""
     url = f'{server.url.rstrip("/")}/catalog/info?ids={",".join(ids)}'
     headers = {'X-USER-ID': user_id or ''}
+    if actor_id:
+        headers['X-ACTOR-ID'] = actor_id
     if server.service_api_key:
         headers['X-API-Key'] = server.service_api_key
 
@@ -60,7 +63,7 @@ def _fetch_catalog_info(server, ids, user_id):
 
 
 def _parse_files_meta(payload):
-    """`{"files": [...]}` → `{file_id: {"note": …, "tags": […]}}`."""
+    """`{"files": [...]}` → `{file_id: {"note": …, "tags": […], "storage_id": …}}`."""
     if not isinstance(payload, dict):
         return {}
     meta = {}
@@ -73,11 +76,12 @@ def _parse_files_meta(payload):
         meta[str(file_id)] = {
             'note': file.get('note'),
             'tags': list(file.get('tags') or []),
+            'storage_id': str(file['storage_id']) if file.get('storage_id') else None,
         }
     return meta
 
 
-def fetch_items_meta(server, catalog_file_ids, user_id=''):
+def fetch_items_meta(server, catalog_file_ids, user_id='', actor_id=None):
     """Живые метаданные файлов (`note`/`tags`) из s_media_service.
 
     Батчем тянет `GET {server.url}/catalog/info?ids=<uuid>,<uuid>,…` и возвращает
@@ -89,7 +93,7 @@ def fetch_items_meta(server, catalog_file_ids, user_id=''):
     if not ids:
         return {}
 
-    payload = _fetch_catalog_info(server, ids, user_id)
+    payload = _fetch_catalog_info(server, ids, user_id, actor_id)
     if payload is None:
         return {}
 
@@ -101,14 +105,82 @@ def _albums_for(user):
     return Album.objects.filter(owner=user).annotate(items_count=Count('items'))
 
 
+def _readable_albums_for(user):
+    """Свои альбомы + альбомы других пользователей на узлах `user` (только чтение)."""
+    return Album.objects.filter(Q(owner=user) | Q(server__user=user)).annotate(
+        items_count=Count('items')
+    )
+
+
+def _album_meta(album, items):
+    """Живые метаданные элементов в проекции автора альбома (shared-users §3.7).
+
+    Возвращает `(meta, allowed)`: `allowed(item)` — хранилище файла ещё доступно
+    автору альбома (отозванный грант → элемент не отдаётся).
+    """
+    meta = fetch_items_meta(
+        album.server,
+        [item.catalog_file_id for item in items],
+        user_id=str(album.server.user.public_id),
+        actor_id=str(album.owner.public_id),
+    )
+    if album.owner_id == album.server.user_id:
+        return meta, lambda item: True
+    granted = {
+        str(storage_id)
+        for storage_id in StorageGrant.objects.filter(
+            grantee_id=album.owner_id, server_id=album.server_id
+        ).values_list('storage_id', flat=True)
+    }
+
+    def allowed(item):
+        info = meta.get(str(item.catalog_file_id))
+        return info is not None and info.get('storage_id') in granted
+
+    return meta, allowed
+
+
+def _check_items_accessible(album, catalog_file_ids) -> set:
+    """Id файлов, которые автор альбома может добавить (annotate/owner на хранилище)."""
+    ids = [str(file_id) for file_id in catalog_file_ids]
+    if album.owner_id == album.server.user_id:
+        return set(ids)
+    annotate = {
+        str(storage_id)
+        for storage_id in StorageGrant.objects.filter(
+            grantee_id=album.owner_id, server_id=album.server_id, level=LEVEL_ANNOTATE
+        ).values_list('storage_id', flat=True)
+    }
+    meta = fetch_items_meta(
+        album.server,
+        ids,
+        user_id=str(album.server.user.public_id),
+        actor_id=str(album.owner.public_id),
+    )
+    return {
+        file_id for file_id in ids if (meta.get(file_id) or {}).get('storage_id') in annotate
+    }
+
+
 class AlbumListCreateView(APIView):
     def get(self, request: Request):
-        albums = _albums_for(request.user).order_by('-created_at')
+        """Свои альбомы; `?shared=1` — альбомы других пользователей на моих узлах."""
+        if request.query_params.get('shared'):
+            albums = (
+                Album.objects.filter(server__user=request.user)
+                .exclude(owner=request.user)
+                .annotate(items_count=Count('items'))
+            )
+        else:
+            albums = _albums_for(request.user)
+        albums = albums.select_related('owner').order_by('-created_at')
         server_id = request.query_params.get('server_id')
         if server_id:
-            server = get_owned_server(request, server_id)
+            server = resolve_access(request, server_id).server
             albums = albums.filter(server=server)
-        return Response(AlbumSerializer(albums, many=True).data)
+        return Response(
+            AlbumSerializer(albums, many=True, context={'request': request}).data
+        )
 
     def post(self, request: Request):
         name = request.data.get('name')
@@ -117,16 +189,20 @@ class AlbumListCreateView(APIView):
                 {'name': ['This field is required.']},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        server = get_owned_server(request, request.data.get('server_id'))
+        # Гость с annotate создаёт альбом на узле владельца (shared-users §3.7).
+        server = resolve_access(request, request.data.get('server_id'), LEVEL_ANNOTATE).server
         album = Album.objects.create(owner=request.user, server=server, name=name)
         album = _albums_for(request.user).get(id=album.id)
-        return Response(AlbumSerializer(album).data, status=status.HTTP_201_CREATED)
+        return Response(
+            AlbumSerializer(album, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class AlbumDetailView(APIView):
     def get(self, request: Request, album_id: uuid.UUID):
-        album = get_object_or_404(_albums_for(request.user), id=album_id)
-        return Response(AlbumSerializer(album).data)
+        album = get_object_or_404(_readable_albums_for(request.user), id=album_id)
+        return Response(AlbumSerializer(album, context={'request': request}).data)
 
     def patch(self, request: Request, album_id: uuid.UUID):
         album = get_object_or_404(Album, id=album_id, owner=request.user)
@@ -139,7 +215,7 @@ class AlbumDetailView(APIView):
         album.name = name
         album.save()
         album = get_object_or_404(_albums_for(request.user), id=album.id)
-        return Response(AlbumSerializer(album).data)
+        return Response(AlbumSerializer(album, context={'request': request}).data)
 
     def delete(self, request: Request, album_id: uuid.UUID):
         album = get_object_or_404(Album, id=album_id, owner=request.user)
@@ -149,19 +225,21 @@ class AlbumDetailView(APIView):
 
 class AlbumItemsView(APIView):
     def get(self, request: Request, album_id: uuid.UUID):
-        album = get_object_or_404(Album, id=album_id, owner=request.user)
-        items = list(album.items.order_by('sort_order', 'added_at'))
-        meta = fetch_items_meta(
-            album.server,
-            [item.catalog_file_id for item in items],
-            user_id=str(request.user.public_id),
+        album = get_object_or_404(
+            Album.objects.filter(Q(owner=request.user) | Q(server__user=request.user)),
+            id=album_id,
         )
+        items = list(album.items.order_by('sort_order', 'added_at'))
+        meta, allowed = _album_meta(album, items)
+        aliases = AliasMap(album.owner, album.server.user)
         data = []
         for item in items:
+            if not allowed(item):
+                continue
             entry = AlbumItemSerializer(item).data
             info = meta.get(str(item.catalog_file_id), {})
             entry['note'] = info.get('note')
-            entry['tags'] = info.get('tags', [])
+            entry['tags'] = aliases.display_list(info.get('tags', []))
             data.append(entry)
         return Response(data)
 
@@ -169,6 +247,11 @@ class AlbumItemsView(APIView):
         album = get_object_or_404(Album, id=album_id, owner=request.user)
         serializer = AlbumItemSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        file_id = serializer.validated_data['catalog_file_id']
+        if str(file_id) not in _check_items_accessible(album, [file_id]):
+            return Response(
+                {'detail': 'file_not_accessible'}, status=status.HTTP_404_NOT_FOUND
+            )
         item, created = AlbumItem.objects.get_or_create(
             album=album,
             catalog_file_id=serializer.validated_data['catalog_file_id'],
@@ -192,12 +275,23 @@ class AlbumItemsBatchView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        added = []
-        skipped = []
+        serializers = []
         for entry in items:
             serializer = AlbumItemSerializer(data=entry)
             serializer.is_valid(raise_exception=True)
+            serializers.append(serializer)
+        accessible = _check_items_accessible(
+            album, [s.validated_data['catalog_file_id'] for s in serializers]
+        )
+
+        added = []
+        skipped = []
+        rejected = []
+        for serializer in serializers:
             catalog_file_id = serializer.validated_data['catalog_file_id']
+            if str(catalog_file_id) not in accessible:
+                rejected.append(str(catalog_file_id))
+                continue
             item, created = AlbumItem.objects.get_or_create(
                 album=album,
                 catalog_file_id=catalog_file_id,
@@ -212,6 +306,7 @@ class AlbumItemsBatchView(APIView):
             {
                 'added': AlbumItemSerializer(added, many=True).data,
                 'skipped': skipped,
+                'rejected': rejected,
             },
             status=status.HTTP_201_CREATED,
         )
@@ -291,7 +386,10 @@ class PublicAlbumView(APIView):
         album = link.album
         server_id = album.server_id
         items = list(album.items.order_by('sort_order', 'added_at'))
-        meta = fetch_items_meta(album.server, [item.catalog_file_id for item in items])
+        # Проекция автора альбома; файлы из отозванных хранилищ не отдаются.
+        meta, allowed = _album_meta(album, items)
+        items = [item for item in items if allowed(item)]
+        aliases = AliasMap(album.owner, album.server.user)
         data = {
             'album': {'name': album.name},
             'items': [
@@ -299,7 +397,9 @@ class PublicAlbumView(APIView):
                     'catalog_file_id': str(item.catalog_file_id),
                     'type': item.type,
                     'note': meta.get(str(item.catalog_file_id), {}).get('note'),
-                    'tags': meta.get(str(item.catalog_file_id), {}).get('tags', []),
+                    'tags': aliases.display_list(
+                        meta.get(str(item.catalog_file_id), {}).get('tags', [])
+                    ),
                     'preview_url': build_media_url(
                         'preview', server_id, str(item.catalog_file_id)
                     ),

@@ -68,3 +68,54 @@ class ShareLink(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     objects = models.Manager()
+
+
+class StorageGrant(models.Model):
+    """Доступ пользователя к хранилищу другого пользователя (shared-users).
+
+    `server` — строка `Server` владельца хранилища (гость работает через неё).
+    """
+
+    LEVEL_VIEW = 'view'
+    LEVEL_ANNOTATE = 'annotate'
+    LEVEL_CHOICES = ((LEVEL_VIEW, 'view'), (LEVEL_ANNOTATE, 'annotate'))
+
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='grants_given')
+    grantee = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='grants_received'
+    )
+    server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name='grants')
+    storage_id = models.UUIDField()
+    level = models.CharField(max_length=16, choices=LEVEL_CHOICES, default=LEVEL_VIEW)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = models.Manager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['grantee', 'server', 'storage_id'],
+                name='unique_grant_grantee_server_storage',
+            )
+        ]
+
+
+class NameAlias(models.Model):
+    """Личное переименование тега/человека: (user, owner, canonical) → alias."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='aliases')
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='aliased_by')
+    canonical = models.CharField(max_length=200)
+    alias = models.CharField(max_length=200)
+
+    objects = models.Manager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'owner', 'canonical'], name='unique_alias_canonical'
+            ),
+            models.UniqueConstraint(
+                fields=['user', 'owner', 'alias'], name='unique_alias_alias'
+            ),
+        ]

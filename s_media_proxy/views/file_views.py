@@ -14,13 +14,11 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from s_media_proxy.access import LEVEL_ANNOTATE, LEVEL_VIEW, resolve_access
+from s_media_proxy.aliases import AliasMap
 from s_media_proxy.models import Server
 from s_media_proxy.proxy_view_mixin import ProxyViewMixin
-from s_media_proxy.repository import (
-    get_all_servers,
-    get_owned_server,
-    get_server_by_id,
-)
+from s_media_proxy.repository import get_all_servers, get_server_by_id
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -35,19 +33,30 @@ class BaseAPIView(APIView):
         self.folder = ''
         self.filename = None
         self.ip = None
+        self.access = None
 
     def get_additional_data(self, **kwargs):
+        """Сервер/хранилище из URL + проверка доступа (shared-users §3.2).
+
+        `need` — требуемый уровень (`view`/`annotate`/`owner`), `check_owner=False` —
+        без проверки (медиа без JWT).
+        """
         check_owner = kwargs.pop('check_owner', True)
+        need = kwargs.pop('need', LEVEL_VIEW)
         server_id = kwargs.get('server_id')
         if server_id is not None:
             if check_owner:
-                self.server = get_owned_server(self.request, server_id)
+                self.access = resolve_access(self.request, server_id, need)
+                self.server = self.access.server
+                self.user_headers = self.access.headers()
             else:
                 self.server = get_server_by_id(server_id)
                 if self.server is None:
                     raise NotFound(detail='Server not found')
         if kwargs.get('storage_id'):
             self.storage_id = kwargs['storage_id']
+            if self.access is not None:
+                self.access.check_storage(self.storage_id, need)
         folder = (
             self.request.data.get('folder') or self.request.GET.get('folder') or None
         )
@@ -79,12 +88,24 @@ class CatalogFileViewSet(BaseAPIView, ProxyViewMixin):
         )
 
     def post(self, request: Request, server_id: int, storage_id: uuid.UUID):
-        self.get_additional_data(server_id=server_id, storage_id=storage_id)
+        self.get_additional_data(
+            server_id=server_id, storage_id=storage_id, need=LEVEL_ANNOTATE
+        )
+        data = request.data if isinstance(request.data, dict) else {}
+        if not self.access.is_owner and data.get('id'):
+            self._check_file_in_storage(data['id'])
         url = f'{self.server.url}/storage/fileinfo'
+        aliases = AliasMap.for_access(self.access)
         additional_data = {
             'ip': self.ip,
             'storage_id': str(self.storage_id),
         }
+        # Имена тегов клиента — в отображении actor'а → в canonical.
+        for key in ('tags', 'add_tags'):
+            if isinstance(data.get(key), list):
+                additional_data[key] = aliases.canonical_list(data[key])
+        if isinstance(data.get('remove_tag'), str):
+            additional_data['remove_tag'] = aliases.to_canonical(data['remove_tag'])
         result = self._proxy_request(
             method='POST',
             request_url=url,
@@ -101,7 +122,17 @@ class CatalogFileViewSet(BaseAPIView, ProxyViewMixin):
                 self._clear_analyzer_link(result)
             else:
                 result = self._sync_face_tags(request, result)
-        return result
+        return aliases.translate_response(result)
+
+    def _check_file_in_storage(self, file_id):
+        """Гость правит файл по `id` — файл должен лежать в хранилище из URL.
+
+        Иначе гость с доступом к одному хранилищу правил бы файлы других хранилищ
+        владельца (сервис проверяет только владельца).
+        """
+        meta = fetch_files_storage(self.server, [str(file_id)], self.access.headers())
+        if meta.get(str(file_id)) != str(self.storage_id):
+            raise NotFound(detail='File not found')
 
     def _analyzer_call(self, method: str, path: str, params=None, json_body=None):
         """Прямой вызов анализатора узла. Возвращает JSON или None при ошибке."""
@@ -277,6 +308,35 @@ class CatalogFileViewSet(BaseAPIView, ProxyViewMixin):
                 )
         except requests.RequestException as e:
             logger.warning(f'fileinfo: analyzer link cleanup failed for {file_id}: {e}')
+
+
+def fetch_files_storage(server, file_ids, headers=None) -> dict:
+    """`{catalog_file_id: storage_id}` через `GET /catalog/info` узла ({} при ошибке)."""
+    ids = [str(file_id) for file_id in file_ids if file_id]
+    if not ids:
+        return {}
+    request_headers = dict(headers or {})
+    if server.service_api_key:
+        request_headers['X-API-Key'] = server.service_api_key
+    try:
+        response = requests.get(
+            f'{server.url.rstrip("/")}/catalog/info',
+            params={'ids': ','.join(ids)},
+            headers=request_headers,
+            timeout=10,
+        )
+        if response.status_code != 200:
+            logger.warning(f'catalog/info for access check -> HTTP {response.status_code}')
+            return {}
+        files = response.json().get('files') or []
+    except (requests.RequestException, ValueError, AttributeError) as exc:
+        logger.warning(f'catalog/info for access check failed: {exc}')
+        return {}
+    return {
+        str(item['id']): (str(item['storage_id']) if item.get('storage_id') else None)
+        for item in files
+        if isinstance(item, dict) and item.get('id')
+    }
 
 
 class MainPageViewSet(APIView, ProxyViewMixin):

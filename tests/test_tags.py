@@ -12,7 +12,7 @@ def test_user_tags(authorized_client, mock_created_server, mock_request):
     assert response.status_code == 200
     mock_request.assert_called_once_with(
         'GET',
-        f'{mock_created_server.return_value.url}/catalog/tags',
+        f'{mock_created_server.return_value.url}/catalog/tags?storage_ids=00000000-0000-0000-0000-0000000000aa',
         data={},
         files=ANY,
         json=None,

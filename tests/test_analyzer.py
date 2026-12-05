@@ -82,7 +82,7 @@ def test_analyzer_proxy_forwards_get(
     assert response.status_code == status.HTTP_200_OK
     call = mock_request.call_args
     assert call[0][0] == 'GET'
-    assert call[0][1] == 'http://analyzer.test:8000/clusters?unassigned=true'
+    assert call[0][1] == 'http://analyzer.test:8000/clusters?unassigned=true&storage_ids=00000000-0000-0000-0000-0000000000aa'
     headers = call[1]['headers']
     assert headers['X-API-Key'] == 'secret-key'
     assert headers['X-USER-ID'] == str(auth_user.public_id)
@@ -105,7 +105,7 @@ def test_analyzer_proxy_forwards_post_json(
     assert response.status_code == status.HTTP_200_OK
     call = mock_request.call_args
     assert call[0][0] == 'POST'
-    assert call[0][1] == 'http://analyzer.test:8000/clusters/1/assign'
+    assert call[0][1] == 'http://analyzer.test:8000/clusters/1/assign?storage_ids=00000000-0000-0000-0000-0000000000aa'
     assert call[1]['json'] == body
     assert call[1]['headers']['X-API-Key'] == 'secret-key'
 
@@ -123,7 +123,7 @@ def test_analyzer_proxy_forwards_patch(
     assert response.status_code == status.HTTP_200_OK
     call = mock_request.call_args
     assert call[0][0] == 'PATCH'
-    assert call[0][1] == 'http://analyzer.test:8000/faces/1'
+    assert call[0][1] == 'http://analyzer.test:8000/faces/1?storage_ids=00000000-0000-0000-0000-0000000000aa'
     assert call[1]['json'] == body
 
 
