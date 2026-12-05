@@ -40,6 +40,8 @@ PUBLIC_BASE_URL = env('PUBLIC_BASE_URL')
 DEBUG = env.bool('DEBUG', False)
 
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS')
+# Доверенные origin для CSRF (админка за nginx на :8000; Host-порт отбрасывается).
+CSRF_TRUSTED_ORIGINS = env.list('CSRF_TRUSTED_ORIGINS')
 
 # Application definition
 
