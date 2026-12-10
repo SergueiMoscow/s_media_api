@@ -492,3 +492,57 @@ def test_revoked_grant_hides_album_items(owner, guest, server, guest_client):
         grant.delete()
         assert client.get(f'/s/{link.token}').json()['items'] == []
         assert guest_client.get(f'/albums/{album.id}/items/').json() == []
+
+
+# --- места (contracts/places.md §7) ------------------------------------------
+
+
+@pytest.mark.django_db
+def test_guest_view_reads_places_scoped(guest_client, owner, guest, server, proxy):
+    _grant(owner, guest, server, level='view')
+    calls, routes = proxy
+    routes.append((lambda m, u: True, FakeResponse({'items': [], 'total': 0})))
+
+    response = guest_client.get(
+        f'/analyzer/{server.id}/places', {'level': 'city', 'storage_ids': OTHER_STORAGE_ID}
+    )
+    assert response.status_code == 200
+    assert calls[-1]['url'] == (
+        f'http://analyzer.test/places?level=city&storage_ids={OWN_STORAGE_ID}'
+    )
+    for path in ('places/search?q=kem', 'places/5', 'places/5/files', 'scanned-files/7/places'):
+        assert guest_client.get(f'/analyzer/{server.id}/{path}').status_code == 200
+        assert calls[-1]['method'] == 'GET'
+
+
+@pytest.mark.django_db
+def test_guest_view_cannot_set_places(guest_client, owner, guest, server, proxy):
+    _grant(owner, guest, server, level='view')
+    body = {'scanned_file_ids': [1], 'place_id': 5}
+    for path in ('scanned-files/places', 'scanned-files/geo'):
+        response = guest_client.put(f'/analyzer/{server.id}/{path}', body, format='json')
+        assert response.status_code == 403
+    assert proxy[0] == []
+
+
+@pytest.mark.django_db
+def test_guest_annotate_sets_places_with_body_and_scope(guest_client, owner, guest, server, proxy):
+    _grant(owner, guest, server, level='annotate')
+    calls, routes = proxy
+    routes.append((lambda m, u: True, FakeResponse({'updated': 2})))
+
+    body = {'scanned_file_ids': [1, 2], 'place_id': None}
+    response = guest_client.put(
+        f'/analyzer/{server.id}/scanned-files/places', body, format='json'
+    )
+    assert response.status_code == 200
+    assert response.json() == {'updated': 2}
+    assert calls[-1]['method'] == 'PUT'
+    assert calls[-1]['url'] == (
+        f'http://analyzer.test/scanned-files/places?storage_ids={OWN_STORAGE_ID}'
+    )
+    assert calls[-1]['json'] == body
+
+    geo = {'scanned_file_ids': [1], 'lat': 36.6, 'lon': 30.56}
+    guest_client.put(f'/analyzer/{server.id}/scanned-files/geo', geo, format='json')
+    assert calls[-1]['json'] == geo

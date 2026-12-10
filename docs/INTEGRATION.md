@@ -104,6 +104,14 @@
 
 Список эндпоинтов анализатора — в `s_media_analyzer/docs/PROJECT.md` (раздел 6).
 
+**Места** (релиз places, `contracts/places.md`) идут через тот же generic-прокси без
+отдельных вью: `GET /analyzer/<id>/places…`, `…/scanned-files/<id>/places`,
+`…/catalog-files/<uuid>/places` — уровень `view`; пакетные `PUT …/scanned-files/places`
+и `PUT …/scanned-files/geo` (ручное место / ручная точка, тело JSON пробрасывается как
+есть) — `annotate`. `storage_ids` подставляет API, как для лиц. Справочник мест
+(`/places/search`) общий для узла и областью не ограничивается. Подробнее —
+`s_media_analyzer/docs/INTEGRATION.md` §9.
+
 ---
 
 ## 5. Оркестрация продвижения файла в каталог (реализовано)
