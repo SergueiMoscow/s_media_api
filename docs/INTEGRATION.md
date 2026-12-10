@@ -112,6 +112,10 @@
 (`/places/search`) общий для узла и областью не ограничивается. Подробнее —
 `s_media_analyzer/docs/INTEGRATION.md` §9.
 
+`POST …/scanned-files/annotations` (места, лица и дата съёмки файлов для карточек; список
+файлов в теле) только читает — для него достаточно уровня `view`
+(`_READ_ONLY_POST_PATHS`). Ручная дата `PUT …/scanned-files/dates` — `annotate`.
+
 ---
 
 ## 5. Оркестрация продвижения файла в каталог (реализовано)

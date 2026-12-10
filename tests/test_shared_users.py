@@ -546,3 +546,24 @@ def test_guest_annotate_sets_places_with_body_and_scope(guest_client, owner, gue
     geo = {'scanned_file_ids': [1], 'lat': 36.6, 'lon': 30.56}
     guest_client.put(f'/analyzer/{server.id}/scanned-files/geo', geo, format='json')
     assert calls[-1]['json'] == geo
+
+
+@pytest.mark.django_db
+def test_guest_view_reads_card_annotations(guest_client, owner, guest, server, proxy):
+    """POST scanned-files/annotations — чтение: хватает уровня view."""
+    _grant(owner, guest, server, level='view')
+    calls, routes = proxy
+    routes.append((lambda m, u: True, FakeResponse({'items': []})))
+
+    body = {'storage_id': OWN_STORAGE_ID, 'folder_path': '', 'filenames': ['a.jpg']}
+    response = guest_client.post(
+        f'/analyzer/{server.id}/scanned-files/annotations', body, format='json'
+    )
+    assert response.status_code == 200
+    assert calls[-1]['method'] == 'POST'
+    assert calls[-1]['url'] == (
+        f'http://analyzer.test/scanned-files/annotations?storage_ids={OWN_STORAGE_ID}'
+    )
+    assert calls[-1]['json'] == body
+    # Остальные POST по-прежнему требуют annotate.
+    assert guest_client.post(f'/analyzer/{server.id}/clusters/1/ignore').status_code == 403

@@ -36,6 +36,19 @@ def _is_internal_analyzer_path(normalized: str) -> bool:
     return len(parts) == 3 and parts[0] == 'catalog-files' and parts[2] == 'link'
 
 
+# POST-эндпоинты анализатора, которые только читают (тело — список файлов, в query
+# не помещается): для них достаточно уровня view.
+_READ_ONLY_POST_PATHS = {
+    'scanned-files/annotations',
+}
+
+
+def _required_level(method: str, normalized: str) -> str:
+    if method == 'GET' or (method == 'POST' and normalized in _READ_ONLY_POST_PATHS):
+        return LEVEL_VIEW
+    return LEVEL_ANNOTATE
+
+
 # Параметры, которые клиент не может задать сам (их ставит API).
 _API_ONLY_PARAMS = {'storage_ids', 'view_as'}
 
@@ -96,7 +109,7 @@ class AnalyzerProxyView(APIView, ProxyViewMixin):
         if owner_only:
             need = ROLE_OWNER
         else:
-            need = LEVEL_VIEW if request.method == 'GET' else LEVEL_ANNOTATE
+            need = _required_level(request.method, normalized)
         access = resolve_access(request, server_id, need)
         if owner_only and not access.is_owner:
             raise NotFound(detail='Not found')
