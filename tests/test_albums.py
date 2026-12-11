@@ -271,7 +271,7 @@ def test_list_items_enriched_with_note_tags(mock_get, authorized_client, album):
                 'note': 'описание',
                 'tags': ['отпуск', 'семья'],
             },
-            {'id': str(f2.catalog_file_id), 'note': None, 'tags': []},
+            {'id': str(f2.catalog_file_id), 'note': None, 'tags': [], 'duration': 5.4},
         ]
     )
 
@@ -281,8 +281,10 @@ def test_list_items_enriched_with_note_tags(mock_get, authorized_client, album):
     by_id = {item['catalog_file_id']: item for item in response.data}
     assert by_id[str(f1.catalog_file_id)]['note'] == 'описание'
     assert by_id[str(f1.catalog_file_id)]['tags'] == ['отпуск', 'семья']
+    assert by_id[str(f1.catalog_file_id)]['duration'] is None
     assert by_id[str(f2.catalog_file_id)]['note'] is None
     assert by_id[str(f2.catalog_file_id)]['tags'] == []
+    assert by_id[str(f2.catalog_file_id)]['duration'] == 5.4
 
     # ids в запросе к узлу — именно список id элементов альбома.
     url = urlparse(mock_get.call_args[0][0])

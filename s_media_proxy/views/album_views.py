@@ -77,6 +77,7 @@ def _parse_files_meta(payload):
             'note': file.get('note'),
             'tags': list(file.get('tags') or []),
             'storage_id': str(file['storage_id']) if file.get('storage_id') else None,
+            'duration': file.get('duration'),
         }
     return meta
 
@@ -240,6 +241,7 @@ class AlbumItemsView(APIView):
             info = meta.get(str(item.catalog_file_id), {})
             entry['note'] = info.get('note')
             entry['tags'] = aliases.display_list(info.get('tags', []))
+            entry['duration'] = info.get('duration')
             data.append(entry)
         return Response(data)
 
@@ -400,6 +402,7 @@ class PublicAlbumView(APIView):
                     'tags': aliases.display_list(
                         meta.get(str(item.catalog_file_id), {}).get('tags', [])
                     ),
+                    'duration': meta.get(str(item.catalog_file_id), {}).get('duration'),
                     'preview_url': build_media_url(
                         'preview', server_id, str(item.catalog_file_id)
                     ),
