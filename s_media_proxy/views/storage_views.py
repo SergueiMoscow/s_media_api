@@ -186,6 +186,9 @@ class StorageContentViewSet(BaseAPIView, ProxyViewMixin):
         self.get_additional_data(server_id=server_id, storage_id=storage_id)
         aliases = AliasMap.for_access(self.access)
         url = f'{self.server.url}/storage/{storage_id}?folder={self.folder}&page={self.request.GET.get("page", "")}'
+        media = self.request.GET.get('media')
+        if media:
+            url += f'&media={media}'
         response = self._proxy_request(
             request_url=url,
             request=request,

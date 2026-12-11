@@ -420,7 +420,8 @@ class BaseFileViewSet(BaseAPIView, ProxyViewMixin):
 
     action_path = ''
     connect_timeout = 5
-    read_timeout = 60
+    # Первое открытие видео в старом формате ждёт транскодировку ffmpeg на узле.
+    read_timeout = 300
     chunk_size = 64 * 1024
 
     # Заголовки, которые передаём клиенту как есть.

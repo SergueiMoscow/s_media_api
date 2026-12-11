@@ -1,3 +1,4 @@
+import json
 import uuid
 from unittest.mock import ANY, patch
 
@@ -143,6 +144,54 @@ def test_get_storage_content_ok(authorized_client, mock_created_server, mock_req
 
 
 @pytest.mark.django_db
+def test_get_storage_content_media_filter(
+    authorized_client, mock_created_server, mock_request
+):
+    server_id = mock_created_server.return_value.id
+    storage_id = uuid.uuid4()
+    mock_request.return_value.content = (
+        '{"results":{"folders": [], "files":[]}, "pagination":{}}'
+    )
+
+    response = authorized_client.get(
+        f'/storage/{server_id}/{storage_id}/', {'media': 'video'}, format='json'
+    )
+
+    assert response.status_code == 200
+    mock_request.assert_called_once_with(
+        'GET',
+        f'{mock_created_server.return_value.url}/storage/{storage_id}?folder=&page=&media=video',
+        data=ANY,
+        files=ANY,
+        json=ANY,
+        headers=ANY,
+        timeout=ANY,
+        verify=True,
+    )
+
+
+@pytest.mark.django_db
+def test_fileinfo_rotation_forwarded(authorized_client, auth_user):
+    server = Server.objects.create(user=auth_user, name='S', url='http://service.test')
+    storage_id = uuid.uuid4()
+    body = {'folder_path': '', 'filename': 'a.jpg', 'rotation': 90}
+
+    with patch('requests.request') as mock_request:
+        mock_request.return_value.content = json.dumps(
+            {'status_code': 200, 'result': {'id': str(uuid.uuid4()), 'rotation': 90}}
+        )
+        mock_request.return_value.status_code = 200
+        mock_request.return_value.headers = {'Content-Type': 'application/json'}
+        response = authorized_client.post(
+            f'/storage/fileinfo/{server.id}/{storage_id}/', body, format='json'
+        )
+
+    assert response.status_code == 200
+    sent_json = mock_request.call_args.kwargs['json']
+    assert sent_json['rotation'] == 90
+
+
+@pytest.mark.django_db
 def test_get_servers_content_ok(
     authorized_client, created_user_and_server, mock_request
 ):
@@ -213,7 +262,7 @@ def test_get_file_preview_by_storage_folder_and_filename_ok(
         f'?folder={folder}&filename={filename}'
     )
     assert mock_get.call_args[1]['stream'] is True
-    assert mock_get.call_args[1]['timeout'] == (5, 60)
+    assert mock_get.call_args[1]['timeout'] == (5, 300)
 
 
 @pytest.mark.django_db
